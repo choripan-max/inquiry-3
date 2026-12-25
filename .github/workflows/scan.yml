@@ -1,0 +1,41 @@
+name: Refresh
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:  # UTC, every day
+    - cron: "41 4 * * *"
+permissions:
+  contents: write
+  actions: write
+concurrency: scan
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan
+        run: |
+          set -o pipefail
+          pip install --quiet openpyxl==3.1.5 python-calamine
+          if git fetch --depth 1 origin results; then git show FETCH_HEAD:state.json.gz > state.json.gz; fi
+          mkdir -p site/data
+          # A source that cannot be reached keeps its older data.
+          python3 build.py | tee log.txt
+          if grep -q FAILED log.txt; then echo "::warning::Some sources could not be refreshed, see the log"; fi
+          python3 pack.py out/latest.json.gz
+          cp state.json.gz out/
+      - name: Save the results
+        run: |
+          cd out
+          git init -q -b results
+          git add latest.json.gz state.json.gz
+          git -c user.name=scan -c user.email=scan@users.noreply.github.com commit -qm "Results of $(date -u +%F\ %H:%M) UTC"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" results
+      - name: Keep the schedule switched on
+        if: always()
+        run: gh workflow enable scan.yml || true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
